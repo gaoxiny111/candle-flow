@@ -24,6 +24,8 @@ QUOTE_FIELDS = "f2,f3,f9,f12,f13,f14,f20,f23,f115,f116,f133"
 CACHE_TTL_SEC = 180
 HIST_TTL_SEC = 12 * 3600
 HIST_YEARS = 10
+# 历史分位最小样本（≈1 年交易日）：次新股样本不足时不给假分位，退绝对 PE 兜底
+MIN_PCTL_SAMPLES = 250
 _HEADERS = {
     "User-Agent": "Mozilla/5.0",
     "Referer": "https://finance.eastmoney.com",
@@ -251,11 +253,22 @@ def _fetch_quotes(symbols: list[str]) -> dict[str, dict[str, Any]]:
 
 
 def percentile_rank(current: Optional[float], series: list[float]) -> Optional[float]:
-    """Percent of historical values that are below *current* (lower = cheaper)."""
+    """Percent of historical values that are below *current* (lower = cheaper).
+
+    次新股熔断：样本不足时返回 None（交由上层用绝对 PE 兜底），**不给假分位**。
+
+    原门槛 20 个交易日（≈1 个月）过松，次新股刚够越过即产出「0% 分位」：
+    PE 290 倍的票被判「史上最便宜」，再经 分位<10→90 分 的档位拿到满分，
+    绝对估值惩罚被彻底绕过（宇树科技 688836：PE 290.7 / 分位 0.0% → 估值分 81）。
+    一个月的历史序列度量的是「你自己上市以来的相对位置」，回答不了「贵不贵」。
+
+    门槛取 MIN_PCTL_SAMPLES=250（≈1 年交易日）：分位口径宣称 5 年 / 10 年，
+    不足 1 年的样本不具备统计意义。不满足即 None → 上层自动退绝对 PE 兜底。
+    """
     if current is None or current <= 0:
         return None
     vals = [v for v in series if v is not None and v > 0]
-    if len(vals) < 20:
+    if len(vals) < MIN_PCTL_SAMPLES:
         return None
     below = sum(1 for v in vals if v < current)
     equal = sum(1 for v in vals if v == current)

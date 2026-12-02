@@ -1,16 +1,27 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRouter, RouterLink } from 'vue-router'
 import { useKlineStore } from '@/stores/kline'
 import { usePatternStore } from '@/stores/pattern'
 import { useSignalStore } from '@/stores/signal'
 import { useConfigStore } from '@/stores/config'
 import { useWatchlistStore } from '@/stores/watchlist'
-import { apiErrorText, analyzeFundamentalsBatch, fetchValuations, resolveSymbolQuery, scanMarketConfluence } from '@/api'
-import type { FundamentalAnalysisReport, JobProgress, MarketConfluenceItem, SymbolValuation } from '@/api'
-import { directionZh, patternNameZh } from '@/utils/labels'
+import {
+  apiErrorText,
+  analyzeFundamentalsBatch,
+  fetchValuations,
+  resolveSymbolQuery,
+} from '@/api'
+import type {
+  FundamentalAnalysisReport,
+  JobProgress,
+  SymbolValuation,
+} from '@/api'
 import { isEtfSymbol, rememberSymbol, symbolName, tryNormalizeSymbol } from '@/utils/symbol'
 import SymbolSearch from '@/components/SymbolSearch.vue'
+import MacroSignalPanel from '@/components/MacroSignalPanel.vue'
+import MerrillClock from '@/components/MerrillClock.vue'
+import ProfitTopBoard from '@/components/ProfitTopBoard.vue'
 
 const router = useRouter()
 const kline = useKlineStore()
@@ -27,33 +38,14 @@ const analysisLoading = ref(false)
 const analysisError = ref('')
 const analysisProgress = ref<JobProgress | null>(null)
 const analysisBySymbol = ref<Record<string, FundamentalAnalysisReport>>({})
-const boardTab = ref<'watch' | 'market'>('watch')
 const watchKind = ref<'stock' | 'etf'>('stock')
-const marketScanning = ref(false)
-const marketProgress = ref<JobProgress | null>(null)
-const marketScanError = ref('')
-const marketScanHint = ref('')
-const marketItems = ref<MarketConfluenceItem[]>([])
-const marketTierFilter = ref<'all' | 'S' | 'A' | 'B'>('all')
-const marketStats = ref<{
-  scanned: number
-  universe_size: number
-  count: number
-  cached: boolean
-  raw_hit_count?: number
-  bullish_count?: number
-  fund_removed?: number
-  tier_counts?: { S: number; A: number; B: number }
-} | null>(null)
 let percentileTimer: ReturnType<typeof setTimeout> | null = null
 let analysisToken = 0
-let marketLoaded = false
 
 const watchedPatterns = computed(() => {
   const set = new Set(watchlist.symbols.map((s) => s.toUpperCase()))
   return pattern.patterns.filter((p) => set.has(p.symbol.toUpperCase()))
 })
-const recentPatterns = computed(() => watchedPatterns.value.slice(0, 12))
 
 function guestSymbols() {
   return config.isAuthenticated ? undefined : watchlist.symbols
@@ -174,6 +166,32 @@ function fmtDividend(n: number | null | undefined) {
   return `${n.toFixed(2)}%`
 }
 
+/** ETF 指数估值：档位 + PE 百分位；无法估值时带原因 */
+function indexCell(sym: string) {
+  const v = valuations.value[sym.toUpperCase()]
+  const level = v?.index_level || ''
+  const pct = v?.index_pe_percentile
+  let tip = ''
+  if (level) {
+    const bits = [
+      v?.index_name ? `${v.index_name} PE ${v.index_pe != null ? Number(v.index_pe).toFixed(2) : '—'}` : '',
+      pct != null ? `PE 百分位 ${Number(pct).toFixed(1)}%` : '',
+      v?.index_advice || '',
+      v?.index_date ? `估值日期 ${v.index_date}` : '',
+    ].filter(Boolean)
+    tip = bits.join(' · ')
+  } else {
+    tip = v?.index_note || '指数估值待更新'
+  }
+  return {
+    level: level || (v?.index_note ? '不适用' : '—'),
+    tone: level ? (v?.index_level_tone || 'mid') : 'na',
+    pct: pct != null ? `${Number(pct).toFixed(0)}%` : '',
+    pe: v?.index_pe != null ? `PE ${Number(v.index_pe).toFixed(2)}` : '',
+    tip,
+  }
+}
+
 function rowOf(sym: string) {
   const key = sym.toUpperCase()
   const v = valuations.value[key]
@@ -183,6 +201,7 @@ function rowOf(sym: string) {
   const analyzed = !skipFund && !!analysis && !analysis.skipped
   const composite = analyzed ? (analysis.composite_score ?? null) : null
   const dy = analyzed ? (v?.dividend_yield ?? analysis.market?.dividend_yield ?? null) : null
+  const idx = indexCell(sym)
   return {
     symbol: sym,
     code: sym.split('.')[0] || tickerOf(sym),
@@ -193,6 +212,11 @@ function rowOf(sym: string) {
     dividend: fmtDividend(typeof dy === 'number' ? dy : null),
     composite: skipFund ? '—' : composite != null ? composite.toFixed(1) : analysisLoading.value ? '…' : '—',
     rating: skipFund ? '—' : ratingLabel(composite, analysis?.final_rating ?? undefined),
+    indexLevel: idx.level,
+    indexTone: idx.tone,
+    indexPct: idx.pct,
+    indexPe: idx.pe,
+    indexTip: idx.tip,
     techLabel: tech.label,
     techTone: tech.tone,
   }
@@ -207,18 +231,7 @@ const displayRows = computed(() => displaySymbols.value.map(rowOf))
 const boardEmpty = computed(() => !watchlist.symbols.length)
 const kindEmpty = computed(() => !boardEmpty.value && !displaySymbols.value.length)
 const showFundColumns = computed(() => watchKind.value === 'stock')
-
-const filteredMarketItems = computed(() => {
-  if (marketTierFilter.value === 'all') return marketItems.value
-  return marketItems.value.filter((i) => i.tier === marketTierFilter.value)
-})
-
-function tierLabel(tier?: string) {
-  if (tier === 'S') return 'S · 核心池'
-  if (tier === 'A') return 'A · 观察池'
-  if (tier === 'B') return 'B · 备选池'
-  return '—'
-}
+const showIndexColumn = computed(() => watchKind.value === 'etf')
 
 onMounted(async () => {
   document.documentElement.setAttribute('data-theme', config.theme)
@@ -284,14 +297,6 @@ const analysisProgressPct = computed(() => {
   const done = Number(p.done || 0)
   return tot > 0 ? Math.round((100 * done) / tot) : 0
 })
-const marketProgressPct = computed(() => {
-  const p = marketProgress.value
-  if (!p) return 0
-  if (p.pct != null) return Math.max(0, Math.min(100, Number(p.pct)))
-  const tot = Number(p.total || 0)
-  const done = Number(p.done || 0)
-  return tot > 0 ? Math.round((100 * done) / tot) : 0
-})
 
 async function loadAnalysisReports() {
   const syms = stockSymbols.value
@@ -334,54 +339,6 @@ function openDetail(sym: string) {
   router.push(`/chart/${sym}`)
 }
 
-async function loadMarketScan(force = false) {
-  marketScanning.value = true
-  marketScanError.value = ''
-  marketProgress.value = { status: 'running', message: force ? '正在重新扫描…' : '扫描启动中…', pct: 0 }
-  marketScanHint.value = force ? '正在重新扫描全市场…' : '正在扫描全市场强技术共振信号…'
-  try {
-    const { data } = await scanMarketConfluence({ force, recent_bars: 2 }, (job) => {
-      marketProgress.value = job
-      if (job.message) marketScanHint.value = job.message
-    })
-    const payload = data.data
-    marketItems.value = payload?.items || []
-    marketTierFilter.value = 'all'
-    marketStats.value = payload
-      ? {
-          scanned: payload.scanned,
-          universe_size: payload.universe_size,
-          count: payload.count,
-          cached: payload.cached,
-          raw_hit_count: payload.raw_hit_count,
-          bullish_count: payload.bullish_count,
-          fund_removed: payload.fund_removed,
-          tier_counts: payload.tier_counts,
-        }
-      : null
-    marketLoaded = true
-    const tc = payload?.tier_counts
-    const age = payload?.cache_age_sec
-    const pref = payload?.prefiltered
-    marketScanHint.value = payload?.cached
-      ? `缓存结果（${age ?? 0}s 前）：看涨候选 ${payload.bullish_count ?? '—'} → 展示 ${payload.count} 只（S ${tc?.S ?? 0} / A ${tc?.A ?? 0} / B ${tc?.B ?? 0}）`
-      : `有效标的 ${pref ?? payload?.scanned ?? 0}/${payload?.universe_size ?? 0}；看涨候选 ${payload?.bullish_count ?? 0} → 分层后 ${payload?.count ?? 0} 只（S ${tc?.S ?? 0} / A ${tc?.A ?? 0} / B ${tc?.B ?? 0}）` +
-        (payload?.fund_removed ? `，基本面剔除 ${payload.fund_removed}` : '')
-  } catch (e) {
-    marketScanError.value = apiErrorText(e, '市场扫描失败')
-    marketScanHint.value = ''
-  } finally {
-    marketScanning.value = false
-    marketProgress.value = null
-  }
-}
-
-async function switchBoardTab(tab: 'watch' | 'market') {
-  boardTab.value = tab
-  if (tab === 'market' && !marketLoaded && !marketScanning.value) {
-    await loadMarketScan(false)
-  }
-}
 </script>
 
 <template>
@@ -401,28 +358,7 @@ async function switchBoardTab(tab: 'watch' | 'market') {
     </section>
 
     <section class="card">
-      <div class="board-tabs" role="tablist">
-        <button
-          type="button"
-          class="board-tab"
-          :class="{ active: boardTab === 'watch' }"
-          role="tab"
-          @click="switchBoardTab('watch')"
-        >
-          我的关注
-        </button>
-        <button
-          type="button"
-          class="board-tab"
-          :class="{ active: boardTab === 'market' }"
-          role="tab"
-          @click="switchBoardTab('market')"
-        >
-          市场扫描
-        </button>
-      </div>
 
-      <template v-if="boardTab === 'watch'">
       <div class="watch-head">
         <h2>我的关注</h2>
         <div class="watch-head-actions">
@@ -479,6 +415,7 @@ async function switchBoardTab(tab: 'watch' | 'market') {
             <th>代码</th>
             <th>价格</th>
             <th>涨跌</th>
+            <th v-if="showIndexColumn" title="按其跟踪指数的 PE 历史百分位分档">指数估值</th>
             <th v-if="showFundColumns">股息率</th>
             <th v-if="showFundColumns">综合分</th>
             <th v-if="showFundColumns">评级</th>
@@ -492,6 +429,12 @@ async function switchBoardTab(tab: 'watch' | 'market') {
             <td class="symbol-code">{{ row.code }}</td>
             <td>{{ row.price }}</td>
             <td :class="row.changeClass">{{ row.change }}</td>
+            <td v-if="showIndexColumn" class="index-cell">
+              <span class="idx-chip" :class="'idx-' + row.indexTone" :title="row.indexTip">
+                {{ row.indexLevel }}
+              </span>
+              <span v-if="row.indexPct" class="idx-pct" :title="row.indexTip">{{ row.indexPct }}</span>
+            </td>
             <td v-if="showFundColumns" class="div-cell">{{ row.dividend }}</td>
             <td v-if="showFundColumns" class="score-cell">{{ row.composite }}</td>
             <td v-if="showFundColumns" class="rating-cell">{{ row.rating }}</td>
@@ -508,6 +451,13 @@ async function switchBoardTab(tab: 'watch' | 'market') {
         </tbody>
       </table>
       </div>
+      <p v-if="showIndexColumn" class="idx-legend">
+        指数估值按跟踪指数的 PE 历史百分位分档：<span class="idx-low">＜30% 低估</span>（加倍定投，基准的 1.5~2 倍）·
+        <span class="idx-mid">30~70% 合理</span>（按基准正常定投）·
+        <span class="idx-high">70~85% 偏高</span>（减半或暂停新增）·
+        <span class="idx-over">＞85% 高估</span>（暂停定投，考虑分批止盈）。
+        商品类（如黄金）无 PE 口径，不参与分档。
+      </p>
       <div class="watch-cards">
         <article v-for="row in displayRows" :key="'m-' + row.symbol" class="watch-card">
           <div class="watch-card-head">
@@ -522,6 +472,13 @@ async function switchBoardTab(tab: 'watch' | 'market') {
             <span :class="row.changeClass">{{ row.change }}</span>
           </div>
           <div class="watch-card-metrics">
+            <div v-if="showIndexColumn">
+              <span class="k">指数估值</span>
+              <span>
+                <span class="idx-chip" :class="'idx-' + row.indexTone">{{ row.indexLevel }}</span>
+                <span v-if="row.indexPct" class="idx-pct">{{ row.indexPct }}</span>
+              </span>
+            </div>
             <template v-if="showFundColumns">
               <div><span class="k">股息率</span><span>{{ row.dividend }}</span></div>
               <div><span class="k">综合分</span><span>{{ row.composite }}</span></div>
@@ -537,213 +494,25 @@ async function switchBoardTab(tab: 'watch' | 'market') {
         </article>
       </div>
       </template>
-      </template>
 
-      <template v-else>
-        <div class="watch-head">
-          <h2>市场扫描</h2>
-          <div class="watch-head-actions">
-            <span v-if="marketScanning" class="hold-scanning">
-              {{ marketProgress?.message || '扫描中…' }} {{ marketProgressPct }}%
-            </span>
-            <button
-              type="button"
-              class="btn-secondary"
-              :disabled="marketScanning"
-              @click="loadMarketScan(true)"
-            >
-              重新扫描
-            </button>
-          </div>
-        </div>
-        <div v-if="marketScanning" class="progress-block">
-          <div class="progress-track"><div class="progress-fill" :style="{ width: `${marketProgressPct}%` }" /></div>
-        </div>
-        <p class="market-desc">
-          自动扫描主板非 ST，仅保留<strong>看涨</strong>强共振，再按综合强度分层：
-          S≥120 核心池 / A 115–119 观察池 / B 110–114 备选池；并剔除亏损、负债率&gt;70%、ROE&lt;5%、净利同比&lt;-30%、PE&gt;80。
-        </p>
-        <p v-if="marketScanHint" class="scan-hint">{{ marketScanHint }}</p>
-        <p v-if="marketScanError" class="follow-error">{{ marketScanError }}</p>
-        <p v-if="marketStats" class="scan-meta">
-          宇宙 {{ marketStats.universe_size }} · 已扫 {{ marketStats.scanned }} · 展示 {{ marketStats.count }}
-          <span v-if="marketStats.cached"> · 缓存</span>
-        </p>
-
-        <div v-if="marketItems.length" class="tier-filters">
-          <button
-            type="button"
-            class="tier-chip"
-            :class="{ active: marketTierFilter === 'all' }"
-            @click="marketTierFilter = 'all'"
-          >
-            全部 {{ marketStats?.count ?? marketItems.length }}
-          </button>
-          <button
-            type="button"
-            class="tier-chip tier-s"
-            :class="{ active: marketTierFilter === 'S' }"
-            @click="marketTierFilter = 'S'"
-          >
-            S 核心 {{ marketStats?.tier_counts?.S ?? 0 }}
-          </button>
-          <button
-            type="button"
-            class="tier-chip tier-a"
-            :class="{ active: marketTierFilter === 'A' }"
-            @click="marketTierFilter = 'A'"
-          >
-            A 观察 {{ marketStats?.tier_counts?.A ?? 0 }}
-          </button>
-          <button
-            type="button"
-            class="tier-chip tier-b"
-            :class="{ active: marketTierFilter === 'B' }"
-            @click="marketTierFilter = 'B'"
-          >
-            B 备选 {{ marketStats?.tier_counts?.B ?? 0 }}
-          </button>
-        </div>
-
-        <div v-if="!marketScanning && !marketItems.length && !marketScanError" class="empty">
-          暂无达标看涨强共振。可点「重新扫描」，或先在图表页同步更多股票的 K 线。
-        </div>
-        <template v-else-if="filteredMarketItems.length">
-          <div class="watch-table-wrap">
-            <table class="watch-table market-table">
-              <thead>
-                <tr>
-                  <th>等级</th>
-                  <th>股票</th>
-                  <th>代码</th>
-                  <th>形态</th>
-                  <th>共振</th>
-                  <th>综合强度</th>
-                  <th>ROE</th>
-                  <th>PE</th>
-                  <th>负债率</th>
-                  <th>日期</th>
-                  <th>操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr
-                  v-for="item in filteredMarketItems"
-                  :key="item.symbol + item.pattern_name + item.candle_date"
-                  class="watch-row market-hit"
-                  :class="'tier-row-' + (item.tier || '').toLowerCase()"
-                >
-                  <td>
-                    <span class="tier-badge" :class="'tier-' + (item.tier || '').toLowerCase()">
-                      {{ tierLabel(item.tier) }}
-                    </span>
-                  </td>
-                  <td class="symbol-name">{{ item.name || '—' }}</td>
-                  <td class="symbol-code">{{ item.symbol.split('.')[0] }}</td>
-                  <td>
-                    <div class="pattern-cell">{{ patternNameZh(item.pattern_name) }}</div>
-                    <div class="muted">形态分 {{ item.pattern_score }}</div>
-                  </td>
-                  <td>
-                    <div class="confluence-highlight">汇聚 {{ item.confluence_count }} 项</div>
-                    <div class="hit-tags">
-                      <span v-for="h in item.confluence_detail.slice(0, 4)" :key="h.name" class="hit-tag">
-                        {{ h.name }}
-                      </span>
-                    </div>
-                  </td>
-                  <td class="score-cell strong">{{ item.combined_score }}</td>
-                  <td class="div-cell">
-                    {{ item.roe != null ? item.roe.toFixed(1) + '%' : '—' }}
-                  </td>
-                  <td class="div-cell">
-                    {{ item.pe_ttm != null ? item.pe_ttm.toFixed(1) : '—' }}
-                  </td>
-                  <td class="div-cell">
-                    {{ item.debt_ratio != null ? item.debt_ratio.toFixed(1) + '%' : '—' }}
-                  </td>
-                  <td>{{ item.candle_date }}</td>
-                  <td>
-                    <button type="button" class="link-btn" @click="openDetail(item.symbol)">详情</button>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-          <div class="watch-cards market-cards">
-            <article
-              v-for="item in filteredMarketItems"
-              :key="'mkt-' + item.symbol + item.pattern_name + item.candle_date"
-              class="watch-card market-card"
-              :class="'tier-row-' + (item.tier || '').toLowerCase()"
-              @click="openDetail(item.symbol)"
-            >
-              <div class="watch-card-head">
-                <div>
-                  <div class="watch-card-name">{{ item.name || '—' }}</div>
-                  <div class="symbol-code">{{ item.symbol.split('.')[0] }}</div>
-                </div>
-                <span class="tier-badge" :class="'tier-' + (item.tier || '').toLowerCase()">
-                  {{ tierLabel(item.tier) }}
-                </span>
-              </div>
-              <div class="watch-card-quote">
-                <span>综合 {{ item.combined_score }}</span>
-                <span class="muted">{{ item.candle_date }}</span>
-              </div>
-              <div class="watch-card-metrics">
-                <div><span class="k">形态</span><span>{{ patternNameZh(item.pattern_name) }}</span></div>
-                <div><span class="k">共振</span><span>{{ item.confluence_count }} 项</span></div>
-                <div><span class="k">ROE</span><span>{{ item.roe != null ? item.roe.toFixed(1) + '%' : '—' }}</span></div>
-                <div><span class="k">PE</span><span>{{ item.pe_ttm != null ? item.pe_ttm.toFixed(1) : '—' }}</span></div>
-                <div><span class="k">负债率</span><span>{{ item.debt_ratio != null ? item.debt_ratio.toFixed(1) + '%' : '—' }}</span></div>
-                <div><span class="k">形态分</span><span>{{ item.pattern_score }}</span></div>
-              </div>
-              <div v-if="item.confluence_detail?.length" class="hit-tags market-card-tags">
-                <span v-for="h in item.confluence_detail.slice(0, 4)" :key="h.name" class="hit-tag">
-                  {{ h.name }}
-                </span>
-              </div>
-              <div class="watch-card-head market-card-foot">
-                <span class="muted">点按查看详情</span>
-                <button type="button" class="link-btn" @click.stop="openDetail(item.symbol)">详情</button>
-              </div>
-            </article>
-          </div>
-        </template>
-        <div v-else-if="marketItems.length" class="empty">当前等级下暂无股票，可切换筛选。</div>
-      </template>
     </section>
 
+    <!-- 宏观配置信号 + A股巴菲特指标（与资产配置页共用同一组件） -->
+    <MacroSignalPanel />
 
-    <section v-if="boardTab === 'watch'" class="card recent-patterns">
-      <h2>最近形态</h2>
-      <div v-if="!watchlist.symbols.length" class="empty">在搜索结果里点「加自选」，这里只展示自选股的蜡烛形态。</div>
-      <div v-else-if="!recentPatterns.length" class="empty">
-        关注的股票暂无形态记录。
+    <!-- 美林投资时钟：官方制造业 PMI × CPI 同比四象限 -->
+    <MerrillClock />
+
+    <!-- 榜单：归母净利润 TOP 10 -->
+    <section class="card ranking">
+      <div class="watch-head">
+        <h2>榜单</h2>
+        <div class="watch-head-actions">
+          <span class="hold-scanning">归母净利润 TOP 10</span>
+          <RouterLink to="/profit-top" class="link-btn">完整榜单 →</RouterLink>
+        </div>
       </div>
-      <div v-else class="table-scroll">
-      <table>
-        <thead>
-          <tr><th>标的</th><th>名称</th><th>形态</th><th>方向</th><th>评分</th><th>日期</th></tr>
-        </thead>
-        <tbody>
-          <tr
-            v-for="p in recentPatterns"
-            :key="p.id"
-            class="pattern-row"
-            @click="router.push(`/chart/${p.symbol}`)"
-          >
-            <td class="symbol-code">{{ p.symbol }}</td>
-            <td class="symbol-name">{{ symbolName(p.symbol) || '-' }}</td>
-            <td>{{ patternNameZh(p.pattern_name) }}</td>
-            <td><span :class="['badge', p.direction === 'bullish' ? 'badge-bullish' : 'badge-bearish']">{{ directionZh(p.direction) }}</span></td>
-            <td>{{ p.score }}</td>
-            <td>{{ p.candle_date }}</td>
-          </tr>
-        </tbody>
-      </table>
-      </div>
+      <ProfitTopBoard :limit="10" />
     </section>
   </div>
 </template>
@@ -760,6 +529,44 @@ async function switchBoardTab(tab: 'watch' | 'market') {
 .watch-cards { display: none; }
 .watch-row { cursor: default; }
 .score-cell, .rating-cell, .div-cell { font-variant-numeric: tabular-nums; font-weight: 600; }
+/* —— 指数估值（ETF）：档位色块 + PE 百分位 —— */
+.index-cell { white-space: nowrap; }
+.idx-chip {
+  display: inline-block;
+  padding: 0 7px;
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 18px;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  border: 1px solid color-mix(in srgb, currentColor 32%, transparent);
+}
+.idx-pct {
+  margin-left: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+/* 低估=绿、高估=红，与既有 .pct-cheap/.pct-rich 口径一致 */
+.idx-low { color: #389e0d; }
+.idx-mid { color: var(--text-secondary); }
+.idx-high { color: #d46b08; }
+.idx-over { color: #cf1322; }
+.idx-na { color: var(--text-secondary); background: transparent; border-color: transparent; font-weight: 400; }
+[data-theme='dark'] .idx-low { color: #73d13d; }
+[data-theme='dark'] .idx-mid { color: #c9cdd4; }
+[data-theme='dark'] .idx-high { color: #ffc53d; }
+[data-theme='dark'] .idx-over { color: #ff7875; }
+.idx-legend {
+  margin: var(--space-md) 0 0;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--text-secondary);
+}
+.idx-legend .idx-low, .idx-legend .idx-mid, .idx-legend .idx-high, .idx-legend .idx-over {
+  font-weight: 600;
+  border: 0;
+}
 .tech-signal {
   display: inline-flex;
   align-items: center;
@@ -800,12 +607,6 @@ async function switchBoardTab(tab: 'watch' | 'market') {
   color: var(--text-secondary);
 }
 .chip-x:hover { background: rgba(0, 0, 0, 0.08); color: #f5222d; }
-.recent-patterns h2 { margin-bottom: var(--space-md); }
-table { width: 100%; border-collapse: collapse; font-size: 14px; }
-th, td { padding: var(--space-sm) var(--space-md); text-align: left; border-bottom: 1px solid var(--border-color); }
-th { color: var(--text-secondary); font-weight: 500; }
-.pattern-row { cursor: pointer; }
-.pattern-row:hover { background: rgba(24, 144, 255, 0.04); }
 .watch-sync-hint { color: var(--text-secondary); font-size: 13px; margin: 0 0 var(--space-md); }
 .watch-sync-hint a { color: var(--color-primary); }
 .watch-head {
@@ -823,87 +624,6 @@ th { color: var(--text-secondary); font-weight: 500; }
   gap: var(--space-md);
   flex-wrap: wrap;
 }
-.board-tabs {
-  display: flex;
-  gap: 0;
-  margin: 0 0 var(--space-md);
-  border-bottom: 1px solid var(--border-color);
-}
-.board-tab {
-  flex: 1;
-  padding: 12px 16px;
-  background: transparent;
-  border: none;
-  border-bottom: 2px solid transparent;
-  border-radius: 0;
-  color: var(--text-secondary);
-  font-size: 15px;
-  font-weight: 600;
-  transition: color 0.15s, border-color 0.15s;
-}
-.board-tab:hover { color: var(--text-primary); }
-.board-tab.active {
-  color: var(--color-primary);
-  border-bottom-color: var(--color-primary);
-}
-.market-desc {
-  color: var(--text-secondary);
-  font-size: 14px;
-  line-height: 1.65;
-  margin: 0 0 var(--space-md);
-}
-.market-desc strong { color: var(--text-primary); font-weight: 650; }
-.scan-hint { font-size: 13px; color: var(--text-secondary); margin: 0 0 8px; }
-.scan-meta { font-size: 12px; color: var(--text-secondary); margin: 0 0 var(--space-md); }
-.tier-filters { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 var(--space-md); }
-.tier-chip {
-  border: 1px solid var(--border-color);
-  background: transparent;
-  color: var(--text-secondary);
-  border-radius: 999px;
-  padding: 5px 12px;
-  font-size: 13px;
-  cursor: pointer;
-}
-.tier-chip.active { color: var(--text-primary); border-color: var(--color-primary); background: rgba(24, 144, 255, 0.08); }
-.tier-chip.tier-s.active { border-color: #d48806; background: rgba(250, 173, 20, 0.12); color: #ad6800; }
-.tier-chip.tier-a.active { border-color: #389e0d; background: rgba(82, 196, 26, 0.12); color: #389e0d; }
-.tier-chip.tier-b.active { border-color: #8c8c8c; background: rgba(0, 0, 0, 0.04); }
-.tier-badge {
-  display: inline-block;
-  font-size: 12px;
-  font-weight: 650;
-  padding: 2px 8px;
-  border-radius: 4px;
-  white-space: nowrap;
-}
-.tier-badge.tier-s { background: rgba(250, 173, 20, 0.18); color: #ad6800; }
-.tier-badge.tier-a { background: rgba(82, 196, 26, 0.15); color: #389e0d; }
-.tier-badge.tier-b { background: rgba(0, 0, 0, 0.06); color: var(--text-secondary); }
-.tier-row-s { background: rgba(250, 173, 20, 0.05); }
-.market-hit { background: rgba(82, 196, 26, 0.04); }
-.market-hit:hover { background: rgba(24, 144, 255, 0.06); }
-.confluence-highlight { font-weight: 650; color: #389e0d; }
-.hit-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
-.hit-tag {
-  font-size: 11px;
-  padding: 1px 6px;
-  border-radius: 4px;
-  background: rgba(82, 196, 26, 0.12);
-  color: #389e0d;
-}
-.pattern-cell { font-weight: 600; }
-.muted { font-size: 12px; color: var(--text-secondary); margin-top: 2px; }
-.score-cell.strong { color: #389e0d; }
-.badge {
-  display: inline-block;
-  padding: 2px 8px;
-  border-radius: 4px;
-  font-size: 12px;
-  font-weight: 600;
-}
-.badge-bullish { background: rgba(245, 34, 45, 0.12); color: #cf1322; }
-.badge-bearish { background: rgba(82, 196, 26, 0.15); color: #389e0d; }
 .btn-secondary {
   border: 1px solid var(--border-color);
   background: transparent;
@@ -1033,8 +753,6 @@ th { color: var(--text-secondary); font-weight: 500; }
   .watch-card-metrics .k { color: var(--text-secondary); margin-right: 0; }
   .watch-card-signals { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border-color); display: flex; flex-direction: column; gap: 8px; }
   .watch-card.has-hold { border-color: color-mix(in srgb, var(--color-primary) 35%, var(--border-color)); }
-  .market-card-tags { margin-top: 8px; flex-wrap: wrap; }
-  .market-card-foot { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border-color); }
   th, td { padding: 8px; }
   .table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
 }

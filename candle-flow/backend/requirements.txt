@@ -17,3 +17,6 @@ cachetools==5.5.0
 pytest==8.3.3
 qrcode==8.0
 pillow>=10.0.0
+rapidocr_onnxruntime>=1.2.3
+# 注意：rapidocr 会拉 opencv-python 完整版，无头服务器缺 libGL.so.1。
+# 部署脚本 remote-setup.sh 会在装完依赖后替换为 opencv-python-headless。

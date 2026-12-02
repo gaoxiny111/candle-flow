@@ -23,12 +23,31 @@ TENCENT_SAMPLE = (
 
 
 def test_percentile_rank():
-    series = [float(i) for i in range(1, 21)]
-    assert percentile_rank(5, series) == 22.5
-    assert percentile_rank(1, series) == 2.5
-    assert percentile_rank(20, series) == 97.5
+    # 样本须达 MIN_PCTL_SAMPLES(250) 才出分位；不足则 None（次新股熔断）
+    series = [float(i) for i in range(1, 251)]
+    assert percentile_rank(5, series) == 1.8
+    assert percentile_rank(1, series) == 0.2
+    assert percentile_rank(250, series) == 99.8
     assert percentile_rank(-1, series) is None
     assert percentile_rank(5, [1.0, 2.0]) is None
+
+
+def test_percentile_rank_insufficient_sample_returns_none():
+    """次新股熔断：样本不足时不给假分位（防「PE 290 倍判 0% 分位」）。
+
+    宇树科技 688836 案例：仅 35 个交易日历史，旧门槛 20 过松 → 产出 0.0 分位，
+    经 分位<10→90 分 档位拿到满分，绝对估值惩罚被绕过。
+    """
+    from app.services.valuation import MIN_PCTL_SAMPLES
+
+    assert MIN_PCTL_SAMPLES == 250
+    # 249 个点：仍不足
+    assert percentile_rank(90.0, [100.0] * 249) is None
+    # 250 个点：恰好达标
+    assert percentile_rank(90.0, [100.0] * 250) == 0.0
+    # 次新场景：35 个点、当前值处于序列最低端（旧口径会返回 0.0 分位）
+    newbie = [302.27, 291.65, 285.0] + [310.0 - i for i in range(32)]
+    assert percentile_rank(290.68, newbie) is None
 
 
 def test_parse_baidu_chart_b_share():
@@ -68,12 +87,12 @@ def test_b_share_uses_baidu_history(monkeypatch):
     monkeypatch.setattr(
         valuation_mod,
         "_fetch_baidu_series",
-        lambda code, indicator: [8.0] * 20 + [12.0] * 20 if "市盈" in indicator else [1.0] * 20 + [2.0] * 20,
+        lambda code, indicator: [8.0] * 300 + [12.0] * 300 if "市盈" in indicator else [1.0] * 300 + [2.0] * 300,
     )
     pe_s, pb_s = valuation_mod._fetch_valuation_history("900948.SH")
     assert eastmoney_calls == []
-    assert len(pe_s) == 40
-    assert len(pb_s) == 40
+    assert len(pe_s) == 600
+    assert len(pb_s) == 600
     assert percentile_rank(8.99, pe_s) is not None
 
 
@@ -136,7 +155,7 @@ def test_valuations_cache(monkeypatch):
         valuation_mod,
         "_histories_for",
         lambda symbols, now, db=None: (
-            {s: ([8.0] * 20 + [12.0] * 20, [0.8] * 20 + [1.2] * 20) for s in symbols},
+            {s: ([8.0] * 300 + [12.0] * 300, [0.8] * 300 + [1.2] * 300) for s in symbols},
             [],
         ),
     )
@@ -238,7 +257,7 @@ def test_quotes_return_before_history(monkeypatch):
 def test_sqlite_history_used_without_network(monkeypatch):
     valuation_mod.clear_cache()
     db = _memory_db()
-    valuation_mod.upsert_history(db, "600519.SH", [8.0] * 20 + [12.0] * 20, [0.8] * 20 + [1.2] * 20)
+    valuation_mod.upsert_history(db, "600519.SH", [8.0] * 300 + [12.0] * 300, [0.8] * 300 + [1.2] * 300)
     monkeypatch.setattr(
         valuation_mod,
         "_fetch_quotes",

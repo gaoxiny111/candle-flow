@@ -3,10 +3,11 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.schemas.common import ApiResponse
+from app.services.index_valuation import get_index_valuations
 from app.services.stock_universe import lookup_name, refresh_universe, resolve_symbol, search_stocks
 from app.services.valuation import get_valuations
 from app.services.watchlist import MAX_WATCHLIST
-from app.utils.symbol import SymbolError, normalize_symbol
+from app.utils.symbol import SymbolError, is_etf_symbol, normalize_symbol
 
 router = APIRouter()
 
@@ -59,6 +60,15 @@ def lookup_valuations(
     for item in items:
         if not item.get("name"):
             item["name"] = lookup_name(db, item["symbol"]) or ""
+    # ETF：补所跟踪指数的 PE 估值分位（ETF 自身无 PE，见 services/index_valuation.py）
+    etf_pairs = [(i["symbol"], i.get("name") or "") for i in items if is_etf_symbol(i["symbol"])]
+    if etf_pairs:
+        index_map = get_index_valuations(etf_pairs, db=db)
+        for item in items:
+            extra = index_map.get(item["symbol"])
+            if extra:
+                extra.pop("symbol", None)
+                item.update(extra)
     return ApiResponse(data=items)
 
 

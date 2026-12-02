@@ -12,6 +12,7 @@ from app.api import api_router
 from app.core.exceptions import AppException
 from app.database import init_db
 from app.services.main_board_kline_sync import start_kline_sync_scheduler, stop_kline_sync_scheduler
+from app.services.market_flow import start_market_flow_scheduler, stop_market_flow_scheduler
 from app.services.pay_qr import PAY_DIR, ensure_pay_qrs
 
 
@@ -21,7 +22,9 @@ async def lifespan(app: FastAPI):
     init_db()
     ensure_pay_qrs()
     start_kline_sync_scheduler()
+    start_market_flow_scheduler()
     yield
+    stop_market_flow_scheduler()
     stop_kline_sync_scheduler()
 
 
