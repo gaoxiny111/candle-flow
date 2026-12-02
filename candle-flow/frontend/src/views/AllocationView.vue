@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref } from 'vue'
-import MacroSignalPanel from '@/components/MacroSignalPanel.vue'
 import {
   bulkSaveAllocationHoldings,
   calculateAllocation,
@@ -9,20 +8,17 @@ import {
   fetchAllocationConfig,
   fetchAllocationHoldings,
   fetchAllocationOptions,
-  fetchAllocationSignals,
   fetchLatestAllocation,
   ocrAllocationImage,
   parseAllocationImport,
   refreshAllocationPrices,
   saveAllocationConfig,
-  setAllocationSignalStatus,
   updateAllocationHolding,
   type AllocationClassOption,
   type AllocationConfig,
   type AllocationHolding,
   type AllocationImportRow,
   type AllocationOptions,
-  type AllocationSignal,
   type RebalanceResult,
 } from '@/api'
 
@@ -31,7 +27,6 @@ const config = ref<AllocationConfig | null>(null)
 const configDraft = ref<Record<string, any>>({})
 const holdings = ref<AllocationHolding[]>([])
 const result = ref<RebalanceResult | null>(null)
-const signals = ref<AllocationSignal[]>([])
 const loading = ref(false)
 const busy = ref(false)
 const message = ref('')
@@ -79,25 +74,6 @@ const dailyClass = (v: number | undefined | null) => {
 const fmtDev = (v: number | undefined | null) => {
   const n = Number(v || 0)
   return `${n > 0 ? '+' : ''}${n.toFixed(2)}pp`
-}
-
-const statusText = (s: string) =>
-  s === 'alert' ? '触发调仓' : s === 'watch' ? '接近边界' : '正常'
-
-// PE 百分位：个股取自身历史分位，基金取所跟踪指数分位；无口径时给出原因
-const peCell = (h: AllocationHolding) => {
-  const tip = h.pe_note
-    ? h.pe_note
-    : h.pe_source
-      ? `${h.pe_source} PE 历史百分位（越低越便宜）`
-      : '暂无 PE 百分位数据'
-  if (h.pe_percentile == null) return { text: '—', tone: 'na', tip }
-  const pct = Number(h.pe_percentile).toFixed(1)
-  return {
-    text: `${pct}%`,
-    tone: h.pe_tone || 'mid',
-    tip: `${tip} · ${h.pe_level || ''}（${pct}%）`,
-  }
 }
 
 const gauge = (c: { pct: number; range_min: number; range_max: number }) => {
@@ -152,18 +128,16 @@ const dailyPnlTotal = computed(() =>
 async function loadAll() {
   loading.value = true
   try {
-    const [optRes, cfgRes, holdRes, latestRes, sigRes] = await Promise.all([
+    const [optRes, cfgRes, holdRes, latestRes] = await Promise.all([
       fetchAllocationOptions(),
       fetchAllocationConfig(),
       fetchAllocationHoldings(),
       fetchLatestAllocation(),
-      fetchAllocationSignals(50),
     ])
     options.value = optRes.data
     config.value = cfgRes.data
     holdings.value = holdRes.data
     result.value = latestRes.data
-    signals.value = sigRes.data
     const c = cfgRes.data
     configDraft.value = {
       deviation_threshold: c.deviation_threshold,
@@ -210,8 +184,6 @@ async function recalc(refresh = true) {
   try {
     const res = await calculateAllocation(refresh)
     result.value = res.data
-    const sig = await fetchAllocationSignals(50)
-    signals.value = sig.data
     if (refresh) {
       const h = await fetchAllocationHoldings()
       holdings.value = h.data
@@ -367,15 +339,6 @@ async function confirmImport() {
   }
 }
 
-async function ack(sig: AllocationSignal, status: string) {
-  try {
-    await setAllocationSignalStatus(sig.id, status)
-    signals.value = await fetchAllocationSignals(50).then((r) => r.data)
-  } catch (e: any) {
-    message.value = `操作失败：${e.message}`
-  }
-}
-
 const sampleText = `代码\t名称\t数量\t成本价\t类型\t大类
 600519\t贵州茅台\t100\t1600\t股票\t核心底仓
 900948\t伊泰B股\t1000\t1.20\tB股\t核心底仓
@@ -413,7 +376,7 @@ onMounted(async () => {
     <div class="page-head">
       <div>
         <h1>资产配置 · 动态平衡</h1>
-        <p class="sub">四类资产目标区间 + ±阈值自动触发调仓信号。覆盖 A股 / B股 / 场内ETF / 场外基金 / 黄金 / 债券。</p>
+        <p class="sub">查看目标配置与持仓明细。覆盖 A股 / B股 / 场内ETF / 场外基金 / 黄金 / 债券。</p>
       </div>
       <div class="head-actions">
         <button class="btn-secondary" :disabled="loading" @click="showImport = !showImport">
@@ -427,9 +390,6 @@ onMounted(async () => {
     </div>
 
     <p v-if="message" class="notice">{{ message }}</p>
-
-    <!-- 宏观配置信号 + A股巴菲特指标（与仪表盘共用同一组件） -->
-    <MacroSignalPanel />
 
     <!-- 目标配置 -->
     <section class="card section">
@@ -453,7 +413,7 @@ onMounted(async () => {
           <div class="config-fields">
             <label>± <input v-model.number="configDraft.deviation_threshold" type="number" step="0.5" min="0.1" max="50" /> 个百分点</label>
           </div>
-          <p class="micro">超过（严格大于）阈值才触发信号；等于阈值仅提示「接近边界」。</p>
+          <p class="micro">用于后台判断配置偏离；等于阈值记为「接近边界」。</p>
         </div>
       </div>
       <button class="btn-primary" :disabled="busy" @click="saveConfig">保存配置</button>
@@ -569,9 +529,6 @@ onMounted(async () => {
           <div class="class-card-head">
             <span class="dot" :style="{ background: CLASS_COLORS[c.asset_class] }"></span>
             <strong>{{ c.class_label }}</strong>
-            <span class="badge" :class="c.status === 'alert' ? 'badge-up' : c.status === 'watch' ? 'badge-warn' : 'badge-ok'">
-              {{ statusText(c.status) }}
-            </span>
           </div>
           <div class="big-pct">{{ fmtPct(c.pct) }}</div>
           <div class="class-meta">
@@ -584,7 +541,6 @@ onMounted(async () => {
           </div>
           <div class="class-foot">
             <span>{{ fmtMoney(c.value) }} · {{ c.holding_count }} 条持仓</span>
-            <span v-if="c.status === 'alert'">{{ c.action === 'sell' ? '建议减' : '建议加' }} {{ fmtMoney(c.amount) }}</span>
           </div>
           <div v-if="c.daily_covered" class="class-daily">
             <span>当日</span>
@@ -596,39 +552,6 @@ onMounted(async () => {
       </div>
       <p class="micro">{{ result.note }}</p>
       <p v-if="result.daily_note" class="micro">{{ result.daily_note }}</p>
-    </section>
-
-    <!-- 调仓信号 -->
-    <section v-if="result && result.triggered_count" class="card section alert-section">
-      <div class="section-head">
-        <h2>调仓信号（{{ result.triggered_count }}）</h2>
-        <span class="hint">金额 = 回到中枢所需；已按类内规则拆到具体标的</span>
-      </div>
-      <div v-for="t in result.triggered" :key="t.asset_class" class="signal-block">
-        <div class="signal-head">
-          <strong :style="{ color: t.direction === 'sell' ? 'var(--color-up)' : 'var(--color-down)' }">
-            {{ t.class_label }} · {{ t.direction === 'sell' ? '超配减仓' : '低配加仓' }}
-          </strong>
-          <span>实际 {{ fmtPct(t.current_pct) }} / 目标 {{ fmtPct(t.target_pct, 1) }} · 偏离 {{ fmtDev(t.deviation_pp) }}</span>
-          <span class="signal-amount">{{ fmtMoney(t.amount) }}</span>
-        </div>
-        <table>
-          <thead>
-            <tr><th>动作</th><th>标的</th><th>名称</th><th>金额</th><th>估股数/份额</th><th>现价</th><th>依据</th></tr>
-          </thead>
-          <tbody>
-            <tr v-for="(s, i) in t.suggestions" :key="i">
-              <td>{{ s.action === 'reduce' ? '减仓' : '加仓' }}</td>
-              <td>{{ s.symbol || '—' }}</td>
-              <td>{{ s.name || '—' }}</td>
-              <td>{{ fmtMoney(s.amount) }}</td>
-              <td>{{ s.quantity ? s.quantity.toLocaleString('zh-CN') : '—' }}</td>
-              <td>{{ s.current_price ? s.current_price.toFixed(4) : '—' }}</td>
-              <td class="reason">{{ s.reason }}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
     </section>
 
     <!-- 持仓明细 -->
@@ -649,7 +572,6 @@ onMounted(async () => {
             <tr>
               <th>代码</th><th>名称</th><th>标的类别</th><th>资产大类</th>
               <th>数量/份额</th><th>币种</th><th>成本价</th><th>现价</th><th>市值(¥)</th>
-              <th title="个股为自身 PE 历史分位；基金为所跟踪指数的 PE 分位，越低越便宜">PE分位</th>
               <th>持有收益(¥)</th><th>当日盈亏(¥)</th>
               <th>手填市值</th><th>锁定价格</th><th>来源</th><th></th>
             </tr>
@@ -678,13 +600,6 @@ onMounted(async () => {
               <td><input v-model.number="h.current_price" type="number" step="any" class="cell-input" /></td>
               <td class="num" :title="h.currency === 'USD' ? `${h.quantity} × ${h.current_price} USD × ${h.fx_rate || '汇率'}` : ''">
                 {{ fmtMoney(h.market_value) }}
-              </td>
-              <td class="num pe-cell" :title="peCell(h).tip">
-                <template v-if="h.pe_percentile != null">
-                  <span class="pe-chip" :class="`pe-${peCell(h).tone}`">{{ peCell(h).text }}</span>
-                  <div class="micro" :class="`pe-${peCell(h).tone}`">{{ h.pe_level }}</div>
-                </template>
-                <span v-else class="hint" :title="peCell(h).tip">—</span>
               </td>
               <td class="num" :title="h.cost_price > 0
                 ? '成本 ' + h.cost_price + ' × ' + h.quantity + ' ' + (h.currency || 'CNY') + (h.currency === 'USD' ? ' × 汇率 ' + (h.fx_rate || '—') : '')
@@ -715,7 +630,7 @@ onMounted(async () => {
               </td>
             </tr>
             <tr v-if="!holdings.length">
-              <td colspan="16" class="empty">还没有持仓。点「导入持仓」粘贴券商 / 基金账单，或手动新增一行。</td>
+              <td colspan="15" class="empty">还没有持仓。点「导入持仓」粘贴券商 / 基金账单，或手动新增一行。</td>
             </tr>
           </tbody>
           <tfoot v-if="holdings.length">
@@ -724,40 +639,14 @@ onMounted(async () => {
               <td class="num">{{ fmtMoney(totalValue) }}</td>
               <td class="num" :class="dailyClass(holdingPnlTotal)">{{ fmtSignedMoney(holdingPnlTotal) }}</td>
               <td class="num" :class="dailyClass(dailyPnlTotal)">{{ fmtSignedMoney(dailyPnlTotal) }}</td>
-              <td colspan="4"></td>
+              <td colspan="3"></td>
             </tr>
           </tfoot>
         </table>
       </div>
-      <p class="micro">持有收益 = 市值 − 成本市值（USD 持仓的成本与市值按同一汇率折算）；成本价缺失的行显示「—」，不纳入合计。市值 / 当日盈亏均按人民币汇总：USD 持仓用「数量 × 美元价 × 汇率」，汇率在刷新行情时抓取并落库，鼠标悬停币种可看当日汇率。手填市值 &gt; 0 时优先，且视为已折人民币；锁定价格会跳过刷新。当日盈亏基准：股票/ETF 为上一交易日收盘价；场外基金当天净值已披露用净值之差，未披露用其跟踪 ETF 当日涨跌估算（悬停「当日盈亏」可看口径）。每笔盈亏下方的日期是「算到哪一天」——显示橙色即行情未刷新到今日，点上方「刷新行情」后再看；估值只用于当日盈亏展示，不参与市值与调仓信号。</p>
+      <p class="micro">持有收益 = 市值 − 成本市值（USD 持仓的成本与市值按同一汇率折算）；成本价缺失的行显示「—」，不纳入合计。市值 / 当日盈亏均按人民币汇总：USD 持仓用「数量 × 美元价 × 汇率」，汇率在刷新行情时抓取并落库，鼠标悬停币种可看当日汇率。手填市值 &gt; 0 时优先，且视为已折人民币；锁定价格会跳过刷新。当日盈亏基准：股票/ETF 为上一交易日收盘价；场外基金当天净值已披露用净值之差，未披露用其跟踪 ETF 当日涨跌估算（悬停「当日盈亏」可看口径）。每笔盈亏下方的日期是「算到哪一天」——显示橙色即行情未刷新到今日，点上方「刷新行情」后再看；估值只用于当日盈亏展示，不参与市值计算。</p>
     </section>
 
-    <!-- 信号历史 -->
-    <section class="card section">
-      <div class="section-head"><h2>信号历史</h2></div>
-      <div class="table-scroll">
-        <table>
-          <thead>
-            <tr><th>时间</th><th>资产</th><th>方向</th><th>偏离</th><th>金额</th><th>状态</th><th></th></tr>
-          </thead>
-          <tbody>
-            <tr v-for="s in signals" :key="s.id">
-              <td>{{ s.created_at }}</td>
-              <td>{{ s.class_label }}</td>
-              <td>{{ s.direction === 'sell' ? '减仓' : '加仓' }}</td>
-              <td :class="s.deviation_pp > 0 ? 'up' : 'down'">{{ fmtDev(s.deviation_pp) }}</td>
-              <td>{{ fmtMoney(s.amount) }}</td>
-              <td>{{ s.status }}</td>
-              <td class="row-actions">
-                <button v-if="s.status === 'open'" class="link-btn" @click="ack(s, 'acknowledged')">已处理</button>
-                <button v-if="s.status === 'open'" class="link-btn" @click="ack(s, 'dismissed')">忽略</button>
-              </td>
-            </tr>
-            <tr v-if="!signals.length"><td colspan="7" class="empty">暂无信号。</td></tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
   </div>
 </template>
 

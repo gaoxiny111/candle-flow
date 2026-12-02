@@ -2237,6 +2237,7 @@ export interface MacroTrendResult {
   ranges: { key: string; label: string }[]
   as_of: string | null
   stale: boolean
+  source_errors?: Record<string, string>
   snapshot: {
     buffett_ratio?: number | null
     buffett_date?: string

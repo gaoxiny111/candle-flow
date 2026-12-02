@@ -196,11 +196,22 @@ def _fetch_buffett_raw() -> list[list[Any]]:
 
 
 def _fetch_all_raw() -> dict[str, Any]:
-    return {
-        "erp": _fetch_erp_raw(),
-        "buffett": _fetch_buffett_raw(),
-        "updated_at": datetime.now().isoformat(timespec="seconds"),
-    }
+    """独立抓取两条序列，避免一个源失败把另一条也拖成空图。
+
+    单源失败时保留错误台账并返回另一源的完整数据；调用方仍会结合 DB
+    旧缓存补齐失败项。这里绝不用部分股票/部分日期冒充完整历史。
+    """
+    out: dict[str, Any] = {"updated_at": datetime.now().isoformat(timespec="seconds")}
+    errors: dict[str, str] = {}
+    for key, fetcher in (("erp", _fetch_erp_raw), ("buffett", _fetch_buffett_raw)):
+        try:
+            out[key] = fetcher()
+        except Exception as e:  # noqa: BLE001 - 两源必须隔离故障
+            logger.warning("macro trend %s fetch failed: %s", key, e)
+            errors[key] = str(e)
+    if errors:
+        out["source_errors"] = errors
+    return out
 
 
 # ------------------------------------------------------------------------- 持久化
@@ -274,20 +285,33 @@ def _raw(db: Any, *, now: float | None = None, force: bool = False) -> tuple[dic
                 fresh = False
         if fresh:
             _cache = (ts, stored)
-            return stored, False
+            return stored, bool(stored.get("stale"))
 
         try:
             fetched = _fetch_all_raw()
+            # 本次失败的序列用旧缓存补齐；缓存缺该键时保持空，不伪造。
+            partial = False
+            for key in ("erp", "buffett"):
+                if fetched.get(key):
+                    continue
+                partial = True
+                if stored and stored.get(key):
+                    fetched[key] = stored[key]
+            if partial:
+                fetched["stale"] = True
+                fetched.setdefault("source_errors", {})["cache"] = "部分序列使用上次成功缓存"
             if session is not None:
                 _save_db(session, fetched)
             _cache = (ts, fetched)
-            return fetched, False
+            return fetched, partial
         except Exception as e:  # noqa: BLE001 - 外部接口异常一律降级
             logger.warning("macro trend fetch failed, fallback to db: %s", e)
             if stored:
                 _cache = (ts, stored)
                 return stored, True
-            raise
+            # 冷缓存 + 双源故障也返回完整空壳，由前端显示「暂无数据」，
+            # 不能把整个接口变成 500（axios 失败后连区间按钮/错误原因都丢失）。
+            return {"updated_at": None, "stale": True, "source_errors": {"all": str(e)}}, True
     finally:
         if own_db is not None:
             own_db.close()
@@ -395,6 +419,7 @@ def get_trend(db: Any = None, range_key: str = DEFAULT_RANGE) -> dict[str, Any]:
         "ranges": [{"key": k, "label": v} for k, v in RANGE_LABELS.items()],
         "as_of": raw.get("updated_at"),
         "stale": stale,
+        "source_errors": raw.get("source_errors") or {},
         "snapshot": snap,
         "erp": {
             "unit": "pct",

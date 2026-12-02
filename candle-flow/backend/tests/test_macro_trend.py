@@ -112,3 +112,53 @@ def test_get_trend_marks_stale(monkeypatch):
     out = svc.get_trend(db=None, range_key="all")
     assert out["stale"] is True
     assert out["erp"]["points"]
+
+
+def test_fetch_all_raw_isolates_single_source_failure(monkeypatch):
+    """巴菲特源失败不能把可用的 ERP 历史也一起清空。"""
+    monkeypatch.setattr(svc, "_fetch_erp_raw", lambda: _raw_points()["erp"])
+
+    def _boom():
+        raise RuntimeError("buffett source down")
+
+    monkeypatch.setattr(svc, "_fetch_buffett_raw", _boom)
+    out = svc._fetch_all_raw()
+    assert out["erp"] == _raw_points()["erp"]
+    assert "buffett" not in out
+    assert "buffett source down" in out["source_errors"]["buffett"]
+
+
+def test_raw_merges_cached_failed_series(monkeypatch):
+    """单源失败 + 有旧缓存时，两条线都保留，并明确标记 stale。"""
+    stored = _raw_points()
+
+    class _DB:
+        def get(self, *args):
+            return None
+
+    monkeypatch.setattr(svc, "_load_db", lambda db: stored.copy())
+    monkeypatch.setattr(svc, "_save_db", lambda db, payload: None)
+    monkeypatch.setattr(
+        svc, "_fetch_all_raw",
+        lambda: {"erp": [["2026-12-02", 6.3]], "source_errors": {"buffett": "down"}},
+    )
+    out, stale = svc._raw(_DB(), now=2e9)
+    assert stale is True
+    assert out["erp"][-1][0] == "2026-12-02"
+    assert out["buffett"] == stored["buffett"]
+
+
+def test_raw_double_failure_without_cache_returns_empty_payload(monkeypatch):
+    """冷缓存双源故障返回空壳而不是抛 500。"""
+    svc.clear_cache()
+    class _DB:
+        def get(self, *args):
+            return None
+
+    monkeypatch.setattr(svc, "_load_db", lambda db: None)
+    monkeypatch.setattr(svc, "_fetch_all_raw", lambda: {"source_errors": {"all": "down"}})
+    out, stale = svc._raw(_DB(), now=2e9)
+    assert stale is True
+    assert out.get("erp") is None
+    assert out["source_errors"]["all"] == "down"
+    svc.clear_cache()

@@ -78,21 +78,30 @@ def test_fetch_gdp_ttm_from_quarterly_cumulative(monkeypatch):
 
 
 def test_fetch_market_cap_unifies_units_and_includes_bse(monkeypatch):
-    """上交所亿元 + 深交所元÷1e8 + 北交所亿元 → 沪深北合计。"""
+    """上交所亿元 + 深交所元÷1e8 + 北交所亿元 → 沪深北合计。
+
+    深交所接口必须显式收到最新交易日，防止默认值回退到 2024 年旧快照。
+    """
     import akshare as ak
     import pandas as pd
 
-    sse = pd.DataFrame([{"项目": "总市值", "股票": 640951.2}])
-    szse = pd.DataFrame([{"证券类别": "股票", "总市值": 2.583766e13}])
+    sse = pd.DataFrame([{"项目": "总市值", "股票": 644599.76}])
+    szse = pd.DataFrame([{"证券类别": "股票", "总市值": 3.695225e13}])
+    monkeypatch.setattr(svc, "_market_date", lambda: "2026-12-02")
     monkeypatch.setattr(ak, "stock_sse_summary", lambda: sse)
-    monkeypatch.setattr(ak, "stock_szse_summary", lambda: szse)
-    monkeypatch.setattr(svc, "_fetch_bse_market_cap", lambda: (8000.0, "test-bse-source"))
+
+    def _szse(*, date):
+        assert date == "20261202"
+        return szse
+
+    monkeypatch.setattr(ak, "stock_szse_summary", _szse)
+    monkeypatch.setattr(svc, "_fetch_bse_market_cap", lambda: (7671.23, "test-bse-source"))
 
     out = svc._fetch_market_cap()
-    assert out["market_cap_yi"] == pytest.approx(907327.8, rel=1e-6)
-    assert out["market_breakdown_yi"] == {"sh": 640951.2, "sz": 258376.6, "bj": 8000.0}
+    assert out["market_cap_yi"] == pytest.approx(1021793.5, rel=1e-6)
+    assert out["market_breakdown_yi"] == {"sh": 644599.8, "sz": 369522.5, "bj": 7671.2}
     assert out["market_cap_sources"]["bj"] == "test-bse-source"
-    assert out["market_date"]
+    assert out["market_date"] == "2026-12-02"
     assert svc._market_coverage(out["market_breakdown_yi"])["complete"] is True
 
 

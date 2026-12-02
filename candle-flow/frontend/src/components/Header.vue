@@ -25,7 +25,6 @@ const navItems = computed(() => [
   { path: chartPath.value, label: 'K线图表' },
   { path: '/high-dividend', label: '高股息' },
   { path: '/large-cap', label: '大盘股' },
-  { path: '/profit-top', label: '榜单' },
   { path: '/convertible-bonds', label: '可转债双低' },
   { path: '/allocation', label: '资产配置' },
   { path: '/backtest', label: '回测' },

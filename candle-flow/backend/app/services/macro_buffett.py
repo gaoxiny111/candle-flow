@@ -219,9 +219,15 @@ def _fetch_bse_market_cap() -> tuple[float, str]:
 
 
 def _fetch_market_cap() -> dict[str, Any]:
-    """返回沪深北三家合计及分交易所明细（亿元）。"""
+    """返回沪深北三家合计及分交易所明细（亿元）。
+
+    深交所 ``stock_szse_summary`` 的默认日期硬编码为 2024-08-30，
+    必须显式传入本次市值截面日；否则沪深北虽然都「有值」，深市仍会
+    静默使用两年前的旧快照， completeness 检查无法发现这种陈旧数据。
+    """
     import akshare as ak
 
+    market_date = _market_date()
     sse = ak.stock_sse_summary()
     if sse is None or getattr(sse, "empty", True):
         raise ValueError("上交所概览数据为空")
@@ -232,7 +238,7 @@ def _fetch_market_cap() -> dict[str, Any]:
     if sse_cap is None or sse_cap <= 0:
         raise ValueError("上交所总市值无效")
 
-    szse = ak.stock_szse_summary()
+    szse = ak.stock_szse_summary(date=market_date.replace("-", ""))
     if szse is None or getattr(szse, "empty", True):
         raise ValueError("深交所概览数据为空")
     szse_rows = szse.loc[szse["证券类别"] == "股票", "总市值"]
@@ -251,7 +257,7 @@ def _fetch_market_cap() -> dict[str, Any]:
         "market_cap_yi": round(total, 1),
         "market_breakdown_yi": breakdown,
         "market_cap_sources": {"sh": "上交所概览", "sz": "深交所概览", "bj": bse_source},
-        "market_date": _market_date(),
+        "market_date": market_date,
     }
 
 
