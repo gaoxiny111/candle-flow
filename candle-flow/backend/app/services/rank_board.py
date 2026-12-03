@@ -358,8 +358,10 @@ def _enrich_quotes(boards: dict[str, dict[str, Any]], db: Any = None) -> None:
             row = quotes.get(symbol, {})
             price = row.get("price")
             pe_pct = row.get("pe_percentile")
+            pb = row.get("pb")
             item["price"] = round(float(price), 2) if price is not None else None
             item["pe_percentile"] = round(float(pe_pct), 1) if pe_pct is not None else None
+            item["pb"] = round(float(pb), 2) if pb is not None else None
 
             prof = profiles.get(symbol, {}) if isinstance(profiles, dict) else {}
             dps = prof.get("dps_latest_fy")

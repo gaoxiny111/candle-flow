@@ -6,7 +6,7 @@ import ProfitTopBoard from '@/components/ProfitTopBoard.vue'
   <div class="rank-page">
     <div class="page-head">
       <div>
-        <h1>归母净利润 TOP 20</h1>
+        <h1>归母净利润 TOP 100</h1>
         <p class="perspective">看业绩弹性与周期</p>
         <p class="sub">
           按报告期累计的归母净利润排序，右侧附股息率 · ROE · 经营现金流 · 毛利率 · 资产负债率 · 最新价 · PE 百分位。
@@ -15,7 +15,7 @@ import ProfitTopBoard from '@/components/ProfitTopBoard.vue'
     </div>
 
     <section class="card">
-      <ProfitTopBoard :limit="20" />
+      <ProfitTopBoard :limit="100" />
     </section>
   </div>
 </template>

@@ -31,6 +31,7 @@ const peClass = (v: number | undefined | null) => {
   return ''
 }
 const fmtPrice = (v: number | undefined | null) => v == null ? '—' : Number(v).toFixed(2)
+const fmtPb = (v: number | undefined | null) => v == null ? '—' : Number(v).toFixed(2)
 
 async function load() {
   const gen = ++loadGen
@@ -92,6 +93,7 @@ onMounted(load)
         <span class="t-r" title="销售毛利率（%）">毛利率</span>
         <span class="t-r" title="资产负债率（%）">负债率</span>
         <span class="t-r" title="最新价（元）">最新价</span>
+        <span class="t-r" title="市净率 PB = 股价 ÷ 每股净资产">市净率</span>
         <span class="t-r" title="PE 历史百分位，越低越便宜">PE分位</span>
       </div>
 
@@ -105,7 +107,7 @@ onMounted(load)
           <span class="rank" :class="`rank-${it.rank}`">{{ it.rank }}</span>
           <div class="company">
             <RouterLink :to="`/chart/${it.symbol}`" class="name">{{ it.name }}</RouterLink>
-            <span class="industry">{{ it.industry || it.code }}</span>
+            <span class="industry">{{ it.code }}<template v-if="it.industry"> · {{ it.industry }}</template></span>
           </div>
           <div class="bar-track">
             <div class="bar-fill" :style="{ width: barWidth(it.bar_ratio) }"></div>
@@ -117,6 +119,7 @@ onMounted(load)
           <span class="metric" title="销售毛利率">{{ fmtPct(it.gross_margin) }}</span>
           <span class="metric" title="资产负债率">{{ fmtPct(it.debt_ratio) }}</span>
           <span class="price" :title="`最新价 ${fmtPrice(it.price)} 元`">{{ fmtPrice(it.price) }}</span>
+          <span class="metric" title="市净率 PB = 股价 ÷ 每股净资产">{{ fmtPb(it.pb) }}</span>
           <span
             class="pe"
             :class="peClass(it.pe_percentile)"
@@ -130,8 +133,9 @@ onMounted(load)
     </div>
     <p class="micro">
       {{ board?.note || '' }}
-      附加字段均为同一报告期的东财披露原值：经营现金流为「每股经营现金流量」（元/股），
+      ROE / 经营现金流 / 毛利率 / 负债率为同一报告期的东财披露原值：经营现金流为「每股经营现金流量」（元/股），
       银行等金融企业通常不披露销售毛利率，缺失显示「—」；资产负债率来自同报告期资产负债表。
+      最新价 / 市净率 / PE 分位 / 股息率来自估值库与行情：市净率 = 股价 ÷ 每股净资产，PE 分位越低越便宜，股息率为最近完整财年每股分红 ÷ 最新价；缺失显示「—」。
       本榜为纯展示，不参与综合评分。
     </p>
   </div>
@@ -139,7 +143,7 @@ onMounted(load)
 
 <style scoped>
 .board {
-  --cols: 26px minmax(96px, 150px) minmax(60px, 1fr) 84px 62px 58px 82px 58px 62px 58px 56px;
+  --cols: 26px minmax(96px, 150px) minmax(60px, 1fr) 84px 62px 58px 82px 58px 62px 58px 54px 56px;
   min-width: 0;
 }
 .board-bar {
@@ -173,7 +177,7 @@ onMounted(load)
   grid-template-columns: var(--cols);
   align-items: center;
   gap: 8px;
-  min-width: 820px;
+  min-width: 874px;
 }
 .rank-head {
   padding: 0 8px 8px;
@@ -223,12 +227,12 @@ onMounted(load)
 .empty { text-align: center; color: var(--text-secondary); padding: 20px 0; }
 
 @media (max-width: 1100px) {
-  .board { --cols: 24px minmax(90px, 128px) minmax(50px, 1fr) 80px 58px 54px 76px 54px 58px 54px 52px; }
-  .rank-head, .rank-row { min-width: 760px; gap: 6px; }
+  .board { --cols: 24px minmax(90px, 128px) minmax(50px, 1fr) 80px 58px 54px 76px 54px 58px 54px 50px 52px; }
+  .rank-head, .rank-row { min-width: 812px; gap: 6px; }
 }
 @media (max-width: 760px) {
-  .board { --cols: 24px minmax(88px, 116px) 74px 56px 52px 70px 52px 56px 50px 48px; }
-  .rank-head, .rank-row { min-width: 680px; gap: 5px; }
+  .board { --cols: 24px minmax(88px, 116px) 74px 56px 52px 70px 52px 56px 50px 46px 48px; }
+  .rank-head, .rank-row { min-width: 726px; gap: 5px; }
   .bar-track, .bar-head { display: none; }
   .industry { display: none; }
 }

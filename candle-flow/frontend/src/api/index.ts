@@ -2366,6 +2366,8 @@ export interface RankBoardItem {
   bar_ratio: number
   price?: number | null
   pe_percentile?: number | null
+  /** 市净率（PB，元/股 ÷ 每股净资产） */
+  pb?: number | null
   /** 静态股息率：最近完整财年每股分红 ÷ 最新价（%） */
   dividend_yield?: number | null
   /** 分红档案对应的最近完整会计年度，如 2025 */
